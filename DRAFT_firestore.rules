@@ -1,0 +1,216 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Phase 3: Primitive Definition & Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function getRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    // Bootstrapped Admin: Your email or role lookup
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'dolamthien@gmail.com' ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && getRole() == 'admin')
+      );
+    }
+
+    // ---------------------------------------------------------
+    // Phase 4: Fortress Rules
+    // ---------------------------------------------------------
+
+    // User Profile Rules
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'role', 'updatedAt']) &&
+               data.uid == request.auth.uid &&
+               data.email is string && data.email.size() <= 100 &&
+               data.role in ['admin', 'user'] &&
+               data.updatedAt == request.time &&
+               (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      function isValidUserCreate(data) {
+        return isValidUser(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time;
+      }
+
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      // Explicit list check instead of blanket
+      allow list: if isAdmin();
+      
+      allow create: if isSignedIn() && userId == request.auth.uid && isValidUserCreate(incoming()) && incoming().role == 'user'; // Users cannot create themselves as admin
+      
+      allow update: if isSignedIn() && isValidUser(incoming()) && (
+        isAdmin() || 
+        (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'loginHistory', 'updatedAt']))
+      );
+    }
+
+    // Clients Rules
+    match /clients/{clientId} {
+      function isValidClient(data) {
+        return data.keys().hasAll(['name', 'status', 'updatedAt']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.status in ['active', 'inactive'] &&
+               data.updatedAt == request.time;
+      }
+      function isValidClientCreate(data) {
+        return isValidClient(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time;
+      }
+
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidClientCreate(incoming());
+      allow update: if isAdmin() && isValidClient(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Generic Hierarchy Entities validation
+    function isValidHierarchyEntity(data) {
+       return data.keys().hasAll(['name', 'createdAt']) &&
+              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+              data.createdAt == request.time &&
+              (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 500)) &&
+              (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128)) &&
+              (!data.keys().hasAny(['parentId']) || data.parentId == null || (data.parentId is string && data.parentId.size() <= 128));
+    }
+
+    function isValidTagEntity(data) {
+       return data.keys().hasAll(['name', 'createdAt', 'createdBy']) &&
+              data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+              data.createdBy is string && data.createdBy.size() <= 100 &&
+              data.createdAt == request.time &&
+              (!data.keys().hasAny(['color']) || (data.color is string && data.color.size() <= 20)) &&
+              (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+    }
+
+    // Levels
+    match /levels/{levelId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin(); // Should be restricted further, but currently used loosely
+      allow delete: if isAdmin();
+    }
+
+    // Categories
+    match /categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Tags
+    match /tags/{tagId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidTagEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Skills
+    match /skills/{skillId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Question Rules
+    match /questions/{questionId} {
+      function isValidQuestion(data) {
+        return data.keys().hasAll(['type', 'content', 'correctAnswer']) &&
+               data.type in ['SINGLE_CHOICE', 'MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK'] &&
+               data.content is map &&
+               (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidQuestion(incoming());
+      allow update: if isAdmin() && isValidQuestion(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Test Rules
+    match /tests/{testId} {
+      function isValidTest(data) {
+        return data.keys().hasAll(['title', 'durationMinutes', 'questionIds']) &&
+               data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+               data.durationMinutes is number && data.durationMinutes > 0 &&
+               data.questionIds is list && data.questionIds.size() >= 0 && data.questionIds.size() <= 1000 &&
+               (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidTest(incoming());
+      allow update: if isAdmin() && isValidTest(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Test Blueprint Rules
+    match /testBlueprints/{blueprintId} {
+      function isValidBlueprint(data) {
+        return data.keys().hasAll(['name', 'rules']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.rules is list && data.rules.size() >= 0 && data.rules.size() <= 100 &&
+               (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidBlueprint(incoming());
+      allow update: if isAdmin() && isValidBlueprint(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // TestSession Rules
+    match /testSessions/{sessionId} {
+      function isValidSessionCreate(data) {
+        return data.keys().hasAll(['userId', 'testId', 'testTitle', 'score', 'totalQuestions', 'answers', 'completedAt']) &&
+               data.userId == request.auth.uid &&
+               data.testId is string && data.testId.size() <= 128 &&
+               data.testTitle is string && data.testTitle.size() <= 200 &&
+               data.score is number &&
+               data.totalQuestions is number &&
+               data.answers is map &&
+               data.completedAt == request.time;
+      }
+
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidSessionCreate(incoming());
+    }
+
+    // Login Activity Rules
+    match /login_activities/{activityId} {
+      function isValidLoginActivity(data) {
+        return data.keys().hasAll(['userId', 'email', 'timestamp', 'userAgent']) &&
+               data.userId == request.auth.uid &&
+               data.email is string && data.email.size() <= 100 &&
+               data.timestamp == request.time &&
+               data.userAgent is string && data.userAgent.size() <= 500;
+      }
+
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && isValidLoginActivity(incoming());
+    }
+  }
+}

@@ -1,0 +1,354 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Phase 3: Primitive Definition & Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isAnonymous() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    
+    function isNormalUser() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function getRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    // Bootstrapped Admin: Your email or role lookup
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'dolamthien@gmail.com' ||
+        (
+          request.auth.token.email_verified == true && 
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          getRole() == 'admin'
+        )
+      );
+    }
+
+    // ---------------------------------------------------------
+    // Phase 4: Fortress Rules
+    // ---------------------------------------------------------
+
+    // User Profile Rules
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'role', 'updatedAt']) &&
+               data.uid == request.auth.uid &&
+               data.email is string && data.email.size() <= 100 &&
+               data.role in ['admin', 'user'] &&
+               data.updatedAt == request.time &&
+               (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128)) &&
+               (!data.keys().hasAny(['lastLogin']) || data.lastLogin is timestamp) &&
+               (!data.keys().hasAny(['loginHistory']) || data.loginHistory is list);
+      }
+
+      function isValidUserCreate(data) {
+        return isValidUser(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time &&
+               data.keys().size() <= 8; // uid, email, role, updatedAt, createdAt, clientId, lastLogin, loginHistory
+      }
+
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      // Explicit list check instead of blanket
+      allow list: if isAdmin();
+      
+      allow create: if isSignedIn() && userId == request.auth.uid && isValidUserCreate(incoming()) && (incoming().role == 'user' || (incoming().role == 'admin' && request.auth.token.email == 'dolamthien@gmail.com')); // Bootstrapped admin can create themselves as admin
+      
+      allow update: if isSignedIn() && isValidUser(incoming()) && (
+        isAdmin() || 
+        (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'loginHistory', 'updatedAt']))
+      );
+    }
+
+    // Roles Rules
+    match /roles/{roleId} {
+      function isValidRole(data) {
+        return data.keys().hasAll(['name', 'type', 'permissions', 'updatedAt']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.type in ['system', 'client'] &&
+               data.permissions is list && data.permissions.size() <= 500 &&
+               data.updatedAt == request.time &&
+               (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 1000)) &&
+               (!data.keys().hasAny(['isSystemDefault']) || data.isSystemDefault is bool) &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      function isValidRoleCreate(data) {
+        return isValidRole(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time;
+      }
+
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidRoleCreate(incoming());
+      allow update: if isAdmin() && isValidRole(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Clients Rules
+    match /clients/{clientId} {
+      function isValidClient(data) {
+        return data.keys().hasAll(['name', 'status', 'updatedAt']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.status in ['active', 'inactive'] &&
+               (!data.keys().hasAny(['isPublic']) || data.isPublic is bool) &&
+               (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 1000)) &&
+               data.updatedAt == request.time;
+      }
+      function isValidClientCreate(data) {
+        return isValidClient(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time &&
+               data.keys().size() <= 6; // name, description, status, updatedAt, createdAt, isPublic
+      }
+
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isAdmin() && isValidClientCreate(incoming());
+      allow update: if isAdmin() && isValidClient(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'updatedAt', 'isPublic']);
+      allow delete: if isAdmin();
+    }
+
+    // Generic Hierarchy Entities validation
+    function isValidHierarchyEntity(data) {
+       return data.keys().hasAll(['name', 'createdAt']) &&
+              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+              data.createdAt == request.time &&
+              (!data.keys().hasAny(['value']) || (data.value is string && data.value.size() <= 100)) &&
+              (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 500)) &&
+              (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128)) &&
+              (!data.keys().hasAny(['zOrder']) || (data.zOrder is number)) &&
+              (!data.keys().hasAny(['parentId']) || data.parentId == null || (data.parentId is string && data.parentId.size() <= 128)) &&
+              (!data.keys().hasAny(['updatedAt']) || data.updatedAt == request.time);
+    }
+
+    function isValidTagEntity(data) {
+       return data.keys().hasAll(['name', 'createdAt', 'createdBy']) &&
+              data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+              data.createdBy is string && data.createdBy.size() <= 100 &&
+              data.createdAt == request.time &&
+              (!data.keys().hasAny(['color']) || (data.color is string && data.color.size() <= 20)) &&
+              (!data.keys().hasAny(['clientId']) || (data.clientId is string && data.clientId.size() <= 128));
+    }
+
+    // Levels
+    match /levels/{levelId} {
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin(); // Should be restricted further, but currently used loosely
+      allow delete: if isAdmin();
+    }
+
+    // Categories
+    match /categories/{categoryId} {
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Tags
+    match /tags/{tagId} {
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidTagEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Skills
+    match /skills/{skillId} {
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidHierarchyEntity(incoming());
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Question Rules
+    match /questions/{questionId} {
+      function isValidQuestion(data) {
+        return data.keys().hasAll(['type', 'content', 'correctAnswer']) &&
+               data.type in ['SINGLE_CHOICE', 'MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK', 'MATCHING', 'ORDERING'] &&
+               data.content is map &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow get: if true;
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidQuestion(incoming());
+      allow update: if isAdmin() && isValidQuestion(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Test Rules
+    match /tests/{testId} {
+      function isValidTest(data) {
+        return data.keys().hasAll(['title', 'durationMinutes', 'questionIds']) &&
+               data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+               data.durationMinutes is number && data.durationMinutes > 0 &&
+               data.questionIds is list && data.questionIds.size() >= 0 && data.questionIds.size() <= 1000 &&
+               (data.questionIds.size() == 0 || data.questionIds[0] is string) &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128)) &&
+               (!data.keys().hasAny(['testMode']) || (data.testMode in ['exam', 'practice'])) &&
+               (!data.keys().hasAny(['allowHints']) || data.allowHints is bool) &&
+               (!data.keys().hasAny(['showExplanation']) || data.showExplanation is bool) &&
+               (!data.keys().hasAny(['shuffleOptions']) || data.shuffleOptions is bool);
+      }
+
+      allow get: if true;
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidTest(incoming());
+      allow update: if isAdmin() && isValidTest(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Test Blueprint Rules
+    match /testBlueprints/{blueprintId} {
+      function isValidBlueprint(data) {
+        return data.keys().hasAll(['name', 'rules']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.rules is list && data.rules.size() >= 0 && data.rules.size() <= 100 &&
+               (data.rules.size() == 0 || data.rules[0] is map) &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidBlueprint(incoming());
+      allow update: if isAdmin() && isValidBlueprint(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // TestSession Rules
+    match /testSessions/{sessionId} {
+      function isValidSessionCreate(data) {
+        let isGuest = request.auth == null || request.auth.token.firebase.sign_in_provider == 'anonymous';
+        let validGuestKeys = !isGuest || (data.keys().hasAll(['guestName', 'campaignId']) && data.guestName is string && data.campaignId is string);
+        let validUserId = isGuest ? (!data.keys().hasAny(['userId'])) : (data.keys().hasAll(['userId']) && data.userId == request.auth.uid);
+
+        return data.keys().hasAll(['testId', 'testTitle', 'score', 'totalQuestions', 'answers', 'completedAt']) &&
+               validUserId &&
+               validGuestKeys &&
+               data.testId is string && data.testId.size() <= 128 &&
+               data.testTitle is string && data.testTitle.size() <= 200 &&
+               data.score is number &&
+               data.totalQuestions is number &&
+               data.answers is map &&
+               data.completedAt == request.time &&
+               (!data.keys().hasAny(['questionOrder']) || data.questionOrder is list) &&
+               (!data.keys().hasAny(['optionShuffles']) || data.optionShuffles is map) &&
+               (!data.keys().hasAny(['guestName']) || (data.guestName is string && data.guestName.size() <= 200)) &&
+               (!data.keys().hasAny(['guestEmail']) || (data.guestEmail is string && data.guestEmail.size() <= 200)) &&
+               (!data.keys().hasAny(['campaignId']) || (data.campaignId is string && data.campaignId.size() <= 128));
+      }
+
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if (isSignedIn() || true) && isValidSessionCreate(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Campaigns Rules
+    match /campaigns/{campaignId} {
+      function isValidCampaign(data) {
+        return data.keys().hasAll(['name', 'accessCode', 'isActive', 'updatedAt']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               (!data.keys().hasAny(['testId']) || data.testId is string && data.testId.size() <= 128) &&
+               (!data.keys().hasAny(['testIds']) || data.testIds is list) &&
+               data.accessCode is string && data.accessCode.size() > 0 && data.accessCode.size() <= 50 &&
+               data.isActive is bool &&
+               (!data.keys().hasAny(['startDate']) || data.startDate == null || (data.startDate is string)) &&
+               (!data.keys().hasAny(['endDate']) || data.endDate == null || (data.endDate is string)) &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128)) &&
+               data.updatedAt == request.time;
+      }
+      function isValidCampaignCreate(data) {
+        return isValidCampaign(data) && data.keys().hasAll(['createdAt']);
+      }
+
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidCampaignCreate(incoming());
+      allow update: if isAdmin() && isValidCampaign(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Prompts Rules
+    match /prompts/{promptId} {
+      function isValidPrompt(data) {
+        return data.keys().hasAll(['name', 'key', 'userPrompt']) &&
+               data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+               data.key is string && data.key.size() > 0 && data.key.size() <= 100 &&
+               data.userPrompt is string && data.userPrompt.size() > 0 && data.userPrompt.size() <= 10000 &&
+               (!data.keys().hasAny(['systemInstruction']) || (data.systemInstruction is string && data.systemInstruction.size() <= 10000)) &&
+               (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 1000)) &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128)) &&
+               (!data.keys().hasAny(['updatedAt']) || data.updatedAt == request.time);
+      }
+
+      function isValidPromptCreate(data) {
+        return isValidPrompt(data) && data.keys().hasAll(['createdAt']) && data.createdAt == request.time;
+      }
+
+      allow get: if isSignedIn();
+      allow list: if isNormalUser() || isAdmin();
+      allow create: if isAdmin() && isValidPromptCreate(incoming());
+      allow update: if isAdmin() && isValidPrompt(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Login Activity Rules
+    match /login_activities/{activityId} {
+      function isValidLoginActivity(data) {
+        return data.keys().hasAll(['userId', 'email', 'timestamp', 'userAgent']) &&
+               data.userId == request.auth.uid &&
+               data.email is string && data.email.size() <= 100 &&
+               data.timestamp == request.time &&
+               data.userAgent is string && data.userAgent.size() <= 500;
+      }
+
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && isValidLoginActivity(incoming());
+      allow delete: if isAdmin();
+    }
+    // System Notifications Rules
+    match /system_notifications/{notificationId} {
+      function isValidNotification(data) {
+        return data.keys().hasAll(['title', 'body', 'createdBy', 'createdAt']) &&
+               data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+               data.body is string && data.body.size() > 0 && data.body.size() <= 1000 &&
+               data.createdBy is string && data.createdBy.size() <= 100 &&
+               data.createdAt == request.time &&
+               (!data.keys().hasAny(['clientId']) || data.clientId == null || (data.clientId is string && data.clientId.size() <= 128));
+      }
+
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidNotification(incoming());
+      allow delete: if isAdmin();
+    }
+  }
+}

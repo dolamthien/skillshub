@@ -1,0 +1,6 @@
+{
+  "name": "SkillHub",
+  "description": "An MVP SkillHub platform with admin question management and user testing functionality.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

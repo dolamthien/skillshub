@@ -1,0 +1,189 @@
+{
+  "entities": {
+    "Client": {
+      "title": "Client",
+      "description": "Multi-tenant client accounts",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "createdAt": { "type": "object" },
+        "updatedAt": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "inactive"] }
+      },
+      "required": ["name", "status"]
+    },
+    "User": {
+      "title": "User",
+      "description": "User profile containing role information",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"]
+        }
+      },
+      "required": ["email", "role"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "A single assessment question with polymorphic types",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE", "FILL_BLANK"]
+        },
+        "content": {
+          "type": "object",
+          "properties": {
+            "text": { "type": "string" },
+            "imageUrl": { "type": "string" }
+          }
+        },
+        "options": {
+          "type": "array"
+        },
+        "correctAnswer": {
+          "type": ["number", "array", "boolean", "string"]
+        },
+        "explanation": { "type": "string" }
+      },
+      "required": ["type", "content", "correctAnswer"]
+    },
+    "Test": {
+      "title": "Test",
+      "description": "A collection of questions with a time limit",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "questionIds": {
+          "type": "array"
+        }
+      },
+      "required": ["title", "durationMinutes", "questionIds"]
+    },
+    "TestSession": {
+      "title": "TestSession",
+      "description": "A user's attempt at a test",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "testId": {
+          "type": "string"
+        },
+        "testTitle": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "testId", "score", "totalQuestions", "answers", "completedAt"]
+    },
+    "LoginActivity": {
+      "title": "LoginActivity",
+      "description": "System-wide user login history",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "timestamp": { "type": "object" },
+        "userAgent": { "type": "string" }
+      },
+      "required": ["userId", "email", "timestamp", "userAgent"]
+    },
+    "Prompt": {
+      "title": "Prompt",
+      "description": "System prompt templates",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "key": { "type": "string" },
+        "systemInstruction": { "type": "string" },
+        "userPrompt": { "type": "string" },
+        "description": { "type": "string" },
+        "clientId": { "type": "string" },
+        "createdAt": { "type": "object" },
+        "updatedAt": { "type": "object" }
+      },
+      "required": ["name", "key", "userPrompt"]
+    },
+    "Role": {
+      "title": "Role",
+      "description": "Role definitions containing permissions",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "type": { "type": "string", "enum": ["system", "client"] },
+        "permissions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "isSystemDefault": { "type": "boolean" },
+        "clientId": { "type": "string" },
+        "createdAt": { "type": "object" },
+        "updatedAt": { "type": "object" }
+      },
+      "required": ["name", "type", "permissions"]
+    }
+  },
+  "firestore": {
+    "roles/{roleId}": {
+      "schema": "Role",
+      "description": "Custom roles for system and clients"
+    },
+    "clients/{clientId}": {
+      "schema": "Client",
+      "description": "Multi-tenant client configurations"
+    },
+    "users/{userId}": {
+      "schema": "User",
+      "description": "User profile documents"
+    },
+    "questions/{questionId}": {
+      "schema": "Question",
+      "description": "Questions bank"
+    },
+    "tests/{testId}": {
+      "schema": "Test",
+      "description": "Created tests"
+    },
+    "testBlueprints/{blueprintId}": {
+      "schema": "TestBlueprint",
+      "description": "Blueprints for automated test generation"
+    },
+    "testSessions/{sessionId}": {
+      "schema": "TestSession",
+      "description": "History of test attempts"
+    },
+    "login_activities/{activityId}": {
+      "schema": "LoginActivity",
+      "description": "History of user logins"
+    },
+    "prompts/{promptId}": {
+      "schema": "Prompt",
+      "description": "System prompt templates"
+    }
+  }
+}
